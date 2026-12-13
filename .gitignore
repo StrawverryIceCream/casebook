@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+kit/sessions/*.json
+kit/sessions/*/
+kit/static/cyberchef/
+tools/bin/
+.DS_Store

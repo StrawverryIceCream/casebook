@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Casebook — OSINT Workbench</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Session Bar (48px) -->
+    <header class="session-bar">
+      <div class="brand">
+        <svg class="brand-mark" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="13" height="13" rx="2" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M5 5.5h6M5 8h4M5 10.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">Casebook</span>
+      </div>
+
+      <div class="tabs-strip">
+        <nav class="session-tabs" id="session-tabs" aria-label="Challenge sessions"></nav>
+        <button type="button" class="btn-ghost btn-compact" id="btn-new-session" title="New challenge session">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <span>New session</span>
+        </button>
+      </div>
+
+      <div class="session-bar-right">
+        <span class="tool-readiness" id="tool-readiness" title="Local tool readiness">Checking tools</span>
+        <button type="button" class="btn-ghost btn-compact" id="btn-toggle-hints" aria-pressed="true">Hints on</button>
+        <button type="button" class="btn-ghost btn-compact" id="btn-toggle-playbook">Playbook</button>
+      </div>
+    </header>
+
+    <!-- Session Header Bar (48px) -->
+    <section class="case-header" aria-label="Active challenge header">
+      <div class="case-title-group">
+        <input type="text" id="case-title" class="input-title" placeholder="Challenge name" aria-label="Challenge name">
+        <select id="case-difficulty" class="select-compact" aria-label="Difficulty">
+          <option value="easy">Easy 1–30</option>
+          <option value="moderate">Moderate 31–70</option>
+          <option value="hard">Hard 71–100</option>
+        </select>
+        <label class="inline-field">
+          <span class="muted-label">Pattern</span>
+          <select id="case-prefix-preset" class="select-compact" aria-label="Flag prefix preset">
+            <option value="CTF">CTF</option>
+            <option value="OSINT">OSINT</option>
+            <option value="picoCTF">picoCTF</option>
+            <option value="HTB">HTB</option>
+            <option value="flag">flag</option>
+            <option value="custom">Custom</option>
+          </select>
+          <input type="text" id="case-flag-pattern" class="input-mono input-pattern" value="CTF\{[^}\s]+\}" aria-label="Flag regex pattern">
+        </label>
+        <button type="button" id="case-timer-btn" class="timer-btn" title="Click to pause or resume timer">00:00</button>
+      </div>
+
+      <div class="flag-validator">
+        <input type="text" id="case-flag-value" class="input-mono input-flag" placeholder="CTF{...}" aria-label="Flag value">
+        <span id="flag-check-status" class="flag-check-text">Unchecked</span>
+        <button type="button" id="btn-open-formatter" class="btn-ghost btn-compact" title="Open Flag formatter">Format</button>
+        <button type="button" id="btn-copy-flag" class="btn-secondary btn-compact">Copy</button>
+        <button type="button" id="btn-mark-solved" class="btn-secondary btn-compact">Mark solved</button>
+        <button type="button" id="btn-delete-session" class="btn-ghost btn-compact btn-danger-text" title="Close and delete session">Delete</button>
+      </div>
+    </section>
+
+    <!-- Main 2-Pane Workspace -->
+    <div class="workspace">
+      <!-- Left Case Rail (304px) -->
+      <aside class="case-rail">
+        <div class="rail-block">
+          <div class="rail-heading">Target inputs</div>
+          <div class="field-stack">
+            <label class="field-label">
+              <span>Username</span>
+              <input type="text" id="target-username" class="input-mono" placeholder="handle">
+            </label>
+            <label class="field-label">
+              <span>Email</span>
+              <input type="text" id="target-email" class="input-mono" placeholder="user@example.org">
+            </label>
+            <label class="field-label">
+              <span>Domain or IP</span>
+              <input type="text" id="target-domain" class="input-mono" placeholder="example.com">
+            </label>
+            <label class="field-label">
+              <span>Coordinates</span>
+              <input type="text" id="target-coords" class="input-mono" placeholder="37.7749, -122.4194">
+            </label>
+            <label class="field-label">
+              <span>Keyword or name</span>
+              <input type="text" id="target-keyword" placeholder="phrase, org, plate">
+            </label>
+          </div>
+        </div>
+
+        <div class="rail-block rail-leads">
+          <div class="rail-row-between">
+            <span class="rail-heading">Pinned leads</span>
+            <span class="mono-count" id="leads-count">0</span>
+          </div>
+          <form id="add-lead-form" class="add-lead-row">
+            <select id="new-lead-type" class="select-compact" aria-label="Lead type">
+              <option value="username">user</option>
+              <option value="email">email</option>
+              <option value="domain">domain</option>
+              <option value="ip">ip</option>
+              <option value="url">url</option>
+              <option value="hash">hash</option>
+              <option value="note">note</option>
+            </select>
+            <input type="text" id="new-lead-value" class="input-mono" placeholder="Pin lead">
+            <button type="submit" class="btn-secondary btn-compact">Add</button>
+          </form>
+          <ul class="leads-list" id="leads-list"></ul>
+        </div>
+
+        <div class="rail-block rail-notes">
+          <div class="rail-row-between">
+            <span class="rail-heading">Case notes</span>
+            <button type="button" id="btn-export-md" class="btn-link">Export .md</button>
+          </div>
+          <textarea id="case-notes" class="notes-area" placeholder="Log verified facts, dead ends, and pivot chain"></textarea>
+        </div>
+      </aside>
+
+      <!-- Main Evidence Workbench -->
+      <main class="workbench">
+        <nav class="mode-tabs" role="tablist" aria-label="Triage modules">
+          <button type="button" class="mode-tab active" data-tab="file" role="tab" aria-selected="true">File &amp; media</button>
+          <button type="button" class="mode-tab" data-tab="domain" role="tab" aria-selected="false">Domain &amp; IOC</button>
+          <button type="button" class="mode-tab" data-tab="identity" role="tab" aria-selected="false">Identity &amp; GitHub</button>
+          <button type="button" class="mode-tab" data-tab="dorks" role="tab" aria-selected="false">Dorks &amp; sites</button>
+          <button type="button" class="mode-tab" data-tab="decoder" role="tab" aria-selected="false">Decoder</button>
+        </nav>
+
+        <!-- Toggleable Contextual Hint Strip -->
+        <div class="hint-strip" id="hint-strip">
+          <span class="hint-tag">Workflow hint</span>
+          <span id="hint-text"></span>
+        </div>
+
+        <!-- Tab 1: File & Media -->
+        <section class="tab-panel active" id="panel-file">
+          <div class="action-bar">
+            <label class="file-dropzone" id="file-dropzone">
+              <input type="file" id="file-input" hidden>
+              <span class="dropzone-label" id="dropzone-label">Drop challenge file here or click to select (image, PDF, pcap, binary)</span>
+            </label>
+            <button type="button" id="btn-run-file" class="btn-primary">Analyze file</button>
+          </div>
+          <div class="results-pane" id="results-file"></div>
+        </section>
+
+        <!-- Tab 2: Domain & IOC -->
+        <section class="tab-panel" id="panel-domain">
+          <div class="action-bar">
+            <input type="text" id="domain-input" class="input-mono flex-1" placeholder="domain.tld or 1.2.3.4">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="domain-fetch-http">
+              <span>Fetch HTTP headers, comments, robots.txt</span>
+            </label>
+            <button type="button" id="btn-run-domain" class="btn-primary">Run domain triage</button>
+          </div>
+          <div class="results-pane" id="results-domain"></div>
+        </section>
+
+        <!-- Tab 3: Identity & GitHub -->
+        <section class="tab-panel" id="panel-identity">
+          <div class="action-bar">
+            <input type="text" id="identity-user-input" class="input-mono flex-1" placeholder="GitHub user, owner/repo, or username">
+            <button type="button" id="btn-run-github" class="btn-primary">Scan GitHub + .patch emails</button>
+            <button type="button" id="btn-run-sites" class="btn-secondary">Check Top-20 CTF sites</button>
+            <button type="button" id="btn-run-sherlock" class="btn-ghost">Run Sherlock CLI</button>
+          </div>
+          <div class="action-bar action-bar-tight">
+            <input type="text" id="identity-email-input" class="input-mono flex-1" placeholder="Email for Gravatar + Holehe lookup">
+            <button type="button" id="btn-run-gravatar" class="btn-secondary">Check Gravatar</button>
+            <button type="button" id="btn-run-holehe" class="btn-ghost">Run Holehe CLI</button>
+          </div>
+          <div class="results-pane" id="results-identity"></div>
+        </section>
+
+        <!-- Tab 4: Dorks & Sites -->
+        <section class="tab-panel" id="panel-dorks">
+          <div class="dorks-header">
+            <span class="secondary-text">Links update automatically from Target inputs on the left rail.</span>
+            <a id="cyberchef-link" href="/static/cyberchef/CyberChef.html" target="_blank" rel="noopener" class="btn-secondary btn-compact" hidden>Open offline CyberChef</a>
+          </div>
+          <div class="results-pane" id="results-dorks"></div>
+        </section>
+
+        <!-- Tab 5: Decoder -->
+        <section class="tab-panel" id="panel-decoder">
+          <div class="evidence-section formatter-card">
+            <div class="evidence-header">
+              <span>Flag and text formatter</span>
+              <span class="evidence-meta" id="fmt-check-status">Ready</span>
+            </div>
+            <div class="evidence-body">
+              <div class="formatter-grid">
+                <div class="formatter-col">
+                  <div class="rail-row-between">
+                    <label for="fmt-input" class="muted-label">Input text</label>
+                    <div class="inline-actions">
+                      <button type="button" id="btn-fmt-paste" class="btn-ghost btn-compact">Paste</button>
+                      <button type="button" id="btn-fmt-copy-in" class="btn-ghost btn-compact">Copy input</button>
+                      <button type="button" id="btn-fmt-clear" class="btn-ghost btn-compact">Clear</button>
+                    </div>
+                  </div>
+                  <textarea id="fmt-input" class="input-mono fmt-textarea" placeholder="e.g. Michael Chen 3d pvg or user@example.org"></textarea>
+                </div>
+
+                <div class="formatter-col">
+                  <div class="rail-row-between">
+                    <span class="muted-label">Formatted output</span>
+                    <div class="inline-actions">
+                      <button type="button" id="btn-fmt-copy-out" class="btn-secondary btn-compact">Copy output</button>
+                      <button type="button" id="btn-fmt-use-flag" class="btn-primary btn-compact">Use as Flag</button>
+                    </div>
+                  </div>
+                  <div id="fmt-output" class="fmt-output-box" aria-live="polite"></div>
+                </div>
+              </div>
+
+              <div class="formatter-controls">
+                <label class="ctrl-group">
+                  <span class="muted-label">Wrapper</span>
+                  <select id="fmt-wrap" class="select-compact">
+                    <option value="session">Session prefix</option>
+                    <option value="CTF">CTF{...}</option>
+                    <option value="OSINT">OSINT{...}</option>
+                    <option value="picoCTF">picoCTF{...}</option>
+                    <option value="HTB">HTB{...}</option>
+                    <option value="flag">flag{...}</option>
+                    <option value="none">No wrapper</option>
+                  </select>
+                </label>
+
+                <label class="ctrl-group">
+                  <span class="muted-label">Case</span>
+                  <select id="fmt-case" class="select-compact">
+                    <option value="keep">Keep case</option>
+                    <option value="upper">ALL CAPS</option>
+                    <option value="lower">lowercase</option>
+                    <option value="title">Title_Case</option>
+                  </select>
+                </label>
+
+                <label class="ctrl-group">
+                  <span class="muted-label">Spaces</span>
+                  <select id="fmt-spaces" class="select-compact">
+                    <option value="keep">Keep spaces</option>
+                    <option value="underscore">Spaces to _</option>
+                    <option value="dash">Spaces to -</option>
+                    <option value="strip">No spaces</option>
+                  </select>
+                </label>
+
+                <div class="ctrl-find-replace">
+                  <label class="ctrl-group">
+                    <span class="muted-label">Find</span>
+                    <input type="text" id="fmt-find" class="input-mono input-small" placeholder="text">
+                  </label>
+                  <label class="ctrl-group">
+                    <span class="muted-label">Replace with</span>
+                    <input type="text" id="fmt-replace" class="input-mono input-small" placeholder="replacement">
+                  </label>
+                </div>
+              </div>
+
+              <div class="formatter-subs">
+                <label class="checkbox-inline"><input type="checkbox" id="fmt-sub-at"><span>@ to _AT_</span></label>
+                <label class="checkbox-inline"><input type="checkbox" id="fmt-sub-dot"><span>. to _DOT_</span></label>
+                <label class="checkbox-inline"><input type="checkbox" id="fmt-sub-slash"><span>/ to _</span></label>
+                <label class="checkbox-inline"><input type="checkbox" id="fmt-strip-punct"><span>Strip punctuation</span></label>
+                <label class="checkbox-inline"><input type="checkbox" id="fmt-trim" checked><span>Trim edges</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="decoder-input-wrap">
+            <textarea id="decoder-input" class="input-mono decoder-textarea" placeholder="Paste Base64, Hex, ROT13, Binary, JWT, Snowflake ID, IATA boarding pass, hash, or suspicious copy-pasted text (Ctrl+Enter to decode)"></textarea>
+            <div class="decoder-actions">
+              <button type="button" id="btn-run-decode" class="btn-primary">Decode and inspect</button>
+              <button type="button" id="btn-copy-decode-in" class="btn-secondary">Copy input</button>
+              <button type="button" id="btn-clear-decode" class="btn-ghost">Clear</button>
+            </div>
+          </div>
+          <div class="results-pane" id="results-decoder"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Playbook Backdrop & Slide-Over Drawer -->
+  <div class="drawer-backdrop" id="playbook-backdrop" hidden></div>
+  <aside class="playbook-drawer" id="playbook-drawer" aria-label="Offline OSINT playbook" hidden>
+    <div class="drawer-header">
+      <span class="drawer-title">Offline OSINT playbook</span>
+      <button type="button" id="btn-close-playbook" class="btn-ghost btn-compact">Close</button>
+    </div>
+    <div class="drawer-body markdown-body" id="playbook-content"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
