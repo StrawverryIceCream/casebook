@@ -19,7 +19,13 @@ from pydantic import BaseModel, Field
 
 from kit.triage.decoder import decode_text
 from kit.triage.domain_triage import analyze_domain
-from kit.triage.file_triage import ZXING_AVAILABLE, _find_exiftool, analyze_file
+from kit.triage.file_triage import (
+    ZXING_AVAILABLE,
+    _find_exiftool,
+    _find_ffmpeg,
+    _find_ffprobe,
+    analyze_file,
+)
 from kit.triage.identity_triage import (
     analyze_github,
     check_gravatar,
@@ -146,6 +152,7 @@ async def index() -> FileResponse:
 async def tools_status() -> dict[str, Any]:
     return {
         "exiftool": _find_exiftool() is not None,
+        "ffmpeg": _find_ffmpeg() is not None and _find_ffprobe() is not None,
         "zxing": ZXING_AVAILABLE,
         "sherlock": job_manager.tool_available("sherlock"),
         "holehe": job_manager.tool_available("holehe"),
@@ -239,6 +246,19 @@ async def export_session_markdown(sid: str) -> PlainTextResponse:
     return PlainTextResponse(md, media_type="text/markdown")
 
 
+@app.get("/api/sessions/{sid}/files/frames/{filename}")
+async def get_session_frame(sid: str, filename: str) -> FileResponse:
+    clean_sid = _validate_sid(sid)
+    safe_name = Path(filename).name
+    if not safe_name or safe_name != filename or safe_name in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    target = (SESSIONS_DIR / clean_sid / "files" / "frames" / safe_name).resolve()
+    base = (SESSIONS_DIR / clean_sid / "files" / "frames").resolve()
+    if not str(target).startswith(str(base)) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Frame not found")
+    return FileResponse(target)
+
+
 @app.get("/api/sessions/{sid}/files/{filename}")
 async def get_session_file(sid: str, filename: str) -> FileResponse:
     clean_sid = _validate_sid(sid)
@@ -265,8 +285,11 @@ async def triage_file(
     dest = upload_dir / safe_name
     content = await file.read()
     dest.write_bytes(content)
-    res = analyze_file(dest, flag_pattern=flag_pattern)
+    frames_dir = upload_dir / "frames"
+    res = analyze_file(dest, flag_pattern=flag_pattern, frames_dir=frames_dir)
     res["file_url"] = f"/api/sessions/{sid}/files/{safe_name}"
+    for fr in res.get("video_frames") or []:
+        fr["url"] = f"/api/sessions/{sid}/files/frames/{fr['filename']}"
     return res
 
 

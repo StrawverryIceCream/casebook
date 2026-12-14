@@ -37,11 +37,11 @@ def _unique_cap(items: Iterable[str], limit: int = 50) -> list[str]:
 
 
 def _compile_flag_regex(flag_pattern: str) -> re.Pattern[str]:
-    pattern = (flag_pattern or r"CTF\{[^}\s]+\}").strip()
+    pattern = (flag_pattern or r"CTF\{[^{}\s]+\}").strip()
     try:
         return re.compile(pattern, re.IGNORECASE)
     except re.error:
-        return re.compile(r"CTF\{[^}\s]+\}", re.IGNORECASE)
+        return re.compile(r"CTF\{[^{}\s]+\}", re.IGNORECASE)
 
 
 def _decode_b64_candidates(text: str, limit: int = 15) -> list[dict[str, str]]:

@@ -36,11 +36,23 @@ EMBEDDED_SIGNATURES: list[tuple[str, bytes]] = [
 ]
 
 
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+ISO6709_RE = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
+
+
 def _find_exiftool() -> str | None:
     local_bin = Path(__file__).resolve().parents[2] / "tools" / "bin" / "exiftool.exe"
     if local_bin.exists():
         return str(local_bin)
     return shutil.which("exiftool")
+
+
+def _find_ffmpeg() -> str | None:
+    return shutil.which("ffmpeg")
+
+
+def _find_ffprobe() -> str | None:
+    return shutil.which("ffprobe")
 
 
 def _dms_to_decimal(dms: Any, ref: str | None) -> float | None:
@@ -260,16 +272,112 @@ def _scan_barcodes(path: Path) -> tuple[bool, list[dict[str, Any]]]:
     return is_image, results
 
 
-def analyze_file(path: Path, flag_pattern: str = r"CTF\{[^}\s]+\}") -> dict[str, Any]:
-    """Run full local non-AI triage on an uploaded image, PDF, or binary artifact."""
+def _parse_iso6709(val: str) -> dict[str, Any] | None:
+    m = ISO6709_RE.search((val or "").strip())
+    if not m:
+        return None
+    try:
+        lat = round(float(m.group(1)), 6)
+        lon = round(float(m.group(2)), 6)
+        if -90 <= lat <= 90 and -180 <= lon <= 180:
+            return _build_geo_links(lat, lon)
+    except Exception:
+        pass
+    return None
+
+
+def _analyze_video(
+    path: Path, frames_dir: Path | None
+) -> tuple[dict[str, Any], dict[str, Any] | None, list[dict[str, Any]]]:
+    """Extract ffprobe metadata/GPS and up to 8 evenly spaced keyframes via ffmpeg."""
+    meta: dict[str, Any] = {}
+    gps: dict[str, Any] | None = None
+    frames: list[dict[str, Any]] = []
+    duration_sec = 0.0
+
+    ffprobe = _find_ffprobe()
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                shell=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                info = json.loads(proc.stdout)
+                fmt = info.get("format") or {}
+                if fmt.get("duration"):
+                    duration_sec = float(fmt["duration"])
+                    meta["Video.Duration"] = f"{duration_sec:.2f}s"
+                if fmt.get("bit_rate"):
+                    meta["Video.Bitrate"] = f"{int(fmt['bit_rate']) // 1000} kbps"
+                for k, v in (fmt.get("tags") or {}).items():
+                    meta[f"Video.{k}"] = str(v)[:500]
+                    if not gps and "location" in k.lower():
+                        gps = _parse_iso6709(str(v))
+                for st in info.get("streams") or []:
+                    if st.get("codec_type") == "video":
+                        meta["Video.Codec"] = str(st.get("codec_name", ""))
+                        if st.get("width") and st.get("height"):
+                            meta["Video.Resolution"] = f"{st['width']}x{st['height']}"
+                        break
+        except Exception as exc:
+            meta["Video.ProbeError"] = str(exc)
+
+    ffmpeg = _find_ffmpeg()
+    if ffmpeg and frames_dir is not None:
+        try:
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            for old in frames_dir.glob("frame_*.jpg"):
+                old.unlink(missing_ok=True)
+            fps_val = max(0.2, min(1.0, 8.0 / max(1.0, duration_sec))) if duration_sec > 0 else 0.5
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-i",
+                    str(path),
+                    "-vf",
+                    f"fps={fps_val:.3f},scale=1280:-1",
+                    "-frames:v",
+                    "8",
+                    str(frames_dir / "frame_%03d.jpg"),
+                ],
+                capture_output=True,
+                timeout=25,
+                shell=False,
+            )
+            for f in sorted(frames_dir.glob("frame_*.jpg")):
+                frames.append({"filename": f.name, "size_bytes": f.stat().st_size})
+        except Exception as exc:
+            meta["Video.FrameError"] = str(exc)
+
+    return meta, gps, frames
+
+
+def analyze_file(
+    path: Path,
+    flag_pattern: str = r"CTF\{[^}\s]+\}",
+    frames_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run full local non-AI triage on an uploaded image, video, PDF, or binary artifact."""
     raw = path.read_bytes()
     md5 = hashlib.md5(raw).hexdigest()
     sha256 = hashlib.sha256(raw).hexdigest()
     mime, _ = mimetypes.guess_type(path.name)
 
+    is_video = path.suffix.lower() in VIDEO_EXTENSIONS or (mime or "").startswith("video/")
     is_image, barcodes = _scan_barcodes(path)
     exiftool_meta, exiftool_gps = _run_exiftool(path)
     pillow_meta, pillow_gps = _extract_pillow_metadata(path)
+
+    video_meta: dict[str, Any] = {}
+    video_gps: dict[str, Any] | None = None
+    video_frames: list[dict[str, Any]] = []
+    if is_video:
+        video_meta, video_gps, video_frames = _analyze_video(path, frames_dir)
 
     pdf_meta: dict[str, Any] = {}
     pdf_text = ""
@@ -278,10 +386,11 @@ def analyze_file(path: Path, flag_pattern: str = r"CTF\{[^}\s]+\}") -> dict[str,
 
     metadata: dict[str, Any] = {}
     metadata.update(pillow_meta)
+    metadata.update(video_meta)
     metadata.update(pdf_meta)
     metadata.update(exiftool_meta)
 
-    gps = exiftool_gps or pillow_gps
+    gps = exiftool_gps or pillow_gps or video_gps
     carving = _inspect_trailing_and_embedded(raw)
 
     ascii_strings = [m.decode("ascii", errors="ignore") for m in ASCII_STRING_RE.findall(raw)]
@@ -320,6 +429,7 @@ def analyze_file(path: Path, flag_pattern: str = r"CTF\{[^}\s]+\}") -> dict[str,
         "size_bytes": len(raw),
         "mime": mime or "application/octet-stream",
         "is_image": is_image,
+        "is_video": is_video,
         "exiftool_used": bool(exiftool_meta),
         "hashes": {
             "md5": md5,
@@ -329,6 +439,7 @@ def analyze_file(path: Path, flag_pattern: str = r"CTF\{[^}\s]+\}") -> dict[str,
         },
         "gps": gps,
         "barcodes": barcodes,
+        "video_frames": video_frames,
         "metadata": metadata,
         "carving": carving,
         "interesting_strings": interesting_strings,

@@ -44,28 +44,31 @@
           <option value="moderate">Moderate 31–70</option>
           <option value="hard">Hard 71–100</option>
         </select>
-        <label class="inline-field">
-          <span class="muted-label">Pattern</span>
-          <select id="case-prefix-preset" class="select-compact" aria-label="Flag prefix preset">
-            <option value="CTF">CTF</option>
-            <option value="OSINT">OSINT</option>
-            <option value="picoCTF">picoCTF</option>
-            <option value="HTB">HTB</option>
-            <option value="flag">flag</option>
-            <option value="custom">Custom</option>
-          </select>
-          <input type="text" id="case-flag-pattern" class="input-mono input-pattern" value="CTF\{[^}\s]+\}" aria-label="Flag regex pattern">
-        </label>
+        <select id="case-prefix-preset" class="select-compact" aria-label="Flag prefix">
+          <option value="CTF">CTF</option>
+          <option value="OSINT">OSINT</option>
+          <option value="picoCTF">picoCTF</option>
+          <option value="HTB">HTB</option>
+          <option value="flag">flag</option>
+          <option value="custom">Custom</option>
+        </select>
+        <input type="text" id="case-flag-pattern" class="input-mono input-pattern" value="CTF\{[^{}\s]+\}" aria-label="Custom flag regex" hidden>
         <button type="button" id="case-timer-btn" class="timer-btn" title="Click to pause or resume timer">00:00</button>
       </div>
 
       <div class="flag-validator">
-        <input type="text" id="case-flag-value" class="input-mono input-flag" placeholder="CTF{...}" aria-label="Flag value">
-        <span id="flag-check-status" class="flag-check-text">Unchecked</span>
+        <div class="flag-input-wrap">
+          <input type="text" id="case-flag-value" class="input-mono input-flag" placeholder="CTF{...}" aria-label="Flag value">
+          <span id="flag-check-status" class="flag-status-dot" title="Unchecked" aria-label="Unchecked"></span>
+        </div>
         <button type="button" id="btn-open-formatter" class="btn-ghost btn-compact" title="Open Flag formatter">Format</button>
         <button type="button" id="btn-copy-flag" class="btn-secondary btn-compact">Copy</button>
         <button type="button" id="btn-mark-solved" class="btn-secondary btn-compact">Mark solved</button>
-        <button type="button" id="btn-delete-session" class="btn-ghost btn-compact btn-danger-text" title="Close and delete session">Delete</button>
+        <button type="button" id="btn-delete-session" class="icon-btn icon-btn-lg btn-danger-text" aria-label="Delete session" title="Delete session">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 4h11M6 4V2.5h4V4M5 6.5v5.5M8 6.5v5.5M11 6.5v5.5M3.5 4l.7 9.5h7.6l.7-9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
       </div>
     </section>
 
@@ -73,32 +76,6 @@
     <div class="workspace">
       <!-- Left Case Rail (304px) -->
       <aside class="case-rail">
-        <div class="rail-block">
-          <div class="rail-heading">Target inputs</div>
-          <div class="field-stack">
-            <label class="field-label">
-              <span>Username</span>
-              <input type="text" id="target-username" class="input-mono" placeholder="handle">
-            </label>
-            <label class="field-label">
-              <span>Email</span>
-              <input type="text" id="target-email" class="input-mono" placeholder="user@example.org">
-            </label>
-            <label class="field-label">
-              <span>Domain or IP</span>
-              <input type="text" id="target-domain" class="input-mono" placeholder="example.com">
-            </label>
-            <label class="field-label">
-              <span>Coordinates</span>
-              <input type="text" id="target-coords" class="input-mono" placeholder="37.7749, -122.4194">
-            </label>
-            <label class="field-label">
-              <span>Keyword or name</span>
-              <input type="text" id="target-keyword" placeholder="phrase, org, plate">
-            </label>
-          </div>
-        </div>
-
         <div class="rail-block rail-leads">
           <div class="rail-row-between">
             <span class="rail-heading">Pinned leads</span>
@@ -137,6 +114,7 @@
           <button type="button" class="mode-tab" data-tab="identity" role="tab" aria-selected="false">Identity &amp; GitHub</button>
           <button type="button" class="mode-tab" data-tab="dorks" role="tab" aria-selected="false">Dorks &amp; sites</button>
           <button type="button" class="mode-tab" data-tab="decoder" role="tab" aria-selected="false">Decoder</button>
+          <button type="button" class="mode-tab" data-tab="formatter" role="tab" aria-selected="false">Formatter</button>
         </nav>
 
         <!-- Toggleable Contextual Hint Strip -->
@@ -150,7 +128,7 @@
           <div class="action-bar">
             <label class="file-dropzone" id="file-dropzone">
               <input type="file" id="file-input" hidden>
-              <span class="dropzone-label" id="dropzone-label">Drop challenge file here or click to select (image, PDF, pcap, binary)</span>
+              <span class="dropzone-label" id="dropzone-label">Drop challenge file here or click to select (image, video, PDF, pcap, binary)</span>
             </label>
             <button type="button" id="btn-run-file" class="btn-primary">Analyze file</button>
           </div>
@@ -189,14 +167,108 @@
         <!-- Tab 4: Dorks & Sites -->
         <section class="tab-panel" id="panel-dorks">
           <div class="dorks-header">
-            <span class="secondary-text">Links update automatically from Target inputs on the left rail.</span>
+            <span class="secondary-text">Links update automatically from targets below and sync with Domain &amp; Identity tabs.</span>
             <a id="cyberchef-link" href="/static/cyberchef/CyberChef.html" target="_blank" rel="noopener" class="btn-secondary btn-compact" hidden>Open offline CyberChef</a>
+          </div>
+          <div class="dork-targets-bar">
+            <label class="field-label">
+              <span>Username</span>
+              <input type="text" id="target-username" class="input-mono" placeholder="handle">
+            </label>
+            <label class="field-label">
+              <span>Email</span>
+              <input type="text" id="target-email" class="input-mono" placeholder="user@example.org">
+            </label>
+            <label class="field-label">
+              <span>Domain or IP</span>
+              <input type="text" id="target-domain" class="input-mono" placeholder="example.com">
+            </label>
+            <label class="field-label">
+              <span>Coordinates</span>
+              <input type="text" id="target-coords" class="input-mono" placeholder="37.7749, -122.4194">
+            </label>
+            <label class="field-label">
+              <span>Keyword or name</span>
+              <input type="text" id="target-keyword" placeholder="phrase, org, plate">
+            </label>
+          </div>
+          <div class="date-normalizer-bar">
+            <label for="date-norm-input" class="muted-label">Date helper</label>
+            <input type="text" id="date-norm-input" class="input-mono input-date-norm" placeholder="July 10, 2009">
+            <div class="token-row" id="date-norm-chips"></div>
           </div>
           <div class="results-pane" id="results-dorks"></div>
         </section>
 
         <!-- Tab 5: Decoder -->
         <section class="tab-panel" id="panel-decoder">
+          <div class="evidence-section decoder-workbench">
+            <div class="evidence-header">
+              <span>Decoder workbench</span>
+              <div class="inline-actions">
+                <span class="evidence-meta" id="dec-step-trail">Original</span>
+                <button type="button" id="btn-dec-undo" class="btn-ghost btn-compact" disabled>Undo</button>
+                <button type="button" id="btn-dec-redo" class="btn-ghost btn-compact" disabled>Redo</button>
+                <button type="button" id="btn-dec-reset" class="btn-ghost btn-compact" disabled>Reset</button>
+              </div>
+            </div>
+            <div class="evidence-body">
+              <textarea id="decoder-input" class="input-mono decoder-textarea" placeholder="Paste Base64, Hex, ROT13, reversed text, Binary, JWT, Snowflake ID, IATA boarding pass, or hash (Ctrl+Enter to inspect)"></textarea>
+
+              <div class="decoder-transforms">
+                <div class="decoder-op-row">
+                  <span class="decoder-op-label">Ciphers &amp; text</span>
+                  <button type="button" class="op-btn" data-dec-op="reverse">Reverse</button>
+                  <button type="button" class="op-btn" data-dec-op="rot13">ROT13</button>
+                  <button type="button" class="op-btn" data-dec-op="atbash">Atbash</button>
+                  <button type="button" class="op-btn" data-dec-op="caesar-minus">Caesar -1</button>
+                  <button type="button" class="op-btn" data-dec-op="caesar-plus">Caesar +1</button>
+                  <span class="op-shift-badge" id="dec-caesar-badge">Shift 0</span>
+                  <button type="button" class="op-btn op-btn-muted" data-dec-op="upper">UPPER</button>
+                  <button type="button" class="op-btn op-btn-muted" data-dec-op="lower">lower</button>
+                </div>
+
+                <div class="decoder-op-row">
+                  <span class="decoder-op-label">Encodings</span>
+                  <button type="button" class="op-btn" data-dec-op="b64-dec">Base64 Dec</button>
+                  <button type="button" class="op-btn op-btn-muted" data-dec-op="b64-enc">Base64 Enc</button>
+                  <button type="button" class="op-btn" data-dec-op="b32-dec">Base32 Dec</button>
+                  <button type="button" class="op-btn" data-dec-op="hex-dec">Hex Dec</button>
+                  <button type="button" class="op-btn op-btn-muted" data-dec-op="hex-enc">Hex Enc</button>
+                  <button type="button" class="op-btn" data-dec-op="url-dec">URL Dec</button>
+                  <button type="button" class="op-btn" data-dec-op="bin-dec">Binary</button>
+                  <button type="button" class="op-btn" data-dec-op="dec-ascii">Decimal</button>
+                  <button type="button" class="op-btn" data-dec-op="morse-dec">Morse</button>
+                </div>
+
+                <div class="decoder-replace-row">
+                  <span class="decoder-op-label">Replace chars</span>
+                  <input type="text" id="dec-find" class="input-mono input-small" placeholder="Find">
+                  <input type="text" id="dec-replace" class="input-mono input-small" placeholder="Replace">
+                  <label class="checkbox-inline"><input type="checkbox" id="dec-replace-case"><span>Match case</span></label>
+                  <button type="button" id="btn-dec-replace" class="op-btn">Replace</button>
+                  <button type="button" id="btn-dec-swap" class="op-btn op-btn-muted" title="Swap Find and Replace text simultaneously">Swap A&#8596;B</button>
+                </div>
+              </div>
+
+              <div class="decoder-actions">
+                <button type="button" id="btn-run-decode" class="btn-primary">Decode and inspect</button>
+                <button type="button" id="btn-dec-save-hist" class="btn-secondary">Save to history</button>
+                <button type="button" id="btn-dec-to-fmt" class="btn-secondary">To Formatter</button>
+                <button type="button" id="btn-dec-pin" class="btn-ghost">Pin lead</button>
+                <button type="button" id="btn-copy-decode-in" class="btn-ghost">Copy</button>
+                <button type="button" id="btn-clear-decode" class="btn-ghost">Clear</button>
+                <span class="evidence-meta" id="dec-op-feedback"></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="decoder-history-pane"></div>
+          <div class="results-pane" id="results-decoder"></div>
+        </section>
+
+        <!-- Tab 6: Formatter -->
+        <section class="tab-panel" id="panel-formatter">
           <div class="evidence-section formatter-card">
             <div class="evidence-header">
               <span>Flag and text formatter</span>
@@ -210,6 +282,7 @@
                     <div class="inline-actions">
                       <button type="button" id="btn-fmt-paste" class="btn-ghost btn-compact">Paste</button>
                       <button type="button" id="btn-fmt-copy-in" class="btn-ghost btn-compact">Copy input</button>
+                      <button type="button" id="btn-fmt-to-decoder" class="btn-ghost btn-compact">Send to Decoder</button>
                       <button type="button" id="btn-fmt-clear" class="btn-ghost btn-compact">Clear</button>
                     </div>
                   </div>
@@ -279,20 +352,11 @@
                 <label class="checkbox-inline"><input type="checkbox" id="fmt-sub-dot"><span>. to _DOT_</span></label>
                 <label class="checkbox-inline"><input type="checkbox" id="fmt-sub-slash"><span>/ to _</span></label>
                 <label class="checkbox-inline"><input type="checkbox" id="fmt-strip-punct"><span>Strip punctuation</span></label>
+                <label class="checkbox-inline"><input type="checkbox" id="fmt-strip-braces"><span>Strip inner { }</span></label>
                 <label class="checkbox-inline"><input type="checkbox" id="fmt-trim" checked><span>Trim edges</span></label>
               </div>
             </div>
           </div>
-
-          <div class="decoder-input-wrap">
-            <textarea id="decoder-input" class="input-mono decoder-textarea" placeholder="Paste Base64, Hex, ROT13, Binary, JWT, Snowflake ID, IATA boarding pass, hash, or suspicious copy-pasted text (Ctrl+Enter to decode)"></textarea>
-            <div class="decoder-actions">
-              <button type="button" id="btn-run-decode" class="btn-primary">Decode and inspect</button>
-              <button type="button" id="btn-copy-decode-in" class="btn-secondary">Copy input</button>
-              <button type="button" id="btn-clear-decode" class="btn-ghost">Clear</button>
-            </div>
-          </div>
-          <div class="results-pane" id="results-decoder"></div>
         </section>
       </main>
     </div>

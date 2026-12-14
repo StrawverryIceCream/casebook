@@ -6,8 +6,9 @@
     file: "Drop a challenge file or run the sample JPEG first. Check GPS links, EXIF comments, trailing bytes after EOI/IEND, and Base64 hits before opening an image editor.",
     domain: "Start without HTTP fetch for fast DNS TXT, crt.sh subdomains, Wayback snapshots, and RDAP. Enable HTTP fetch when checking HTML comments or robots.txt.",
     identity: "Run GitHub scan first to uncover commit .patch emails and gists. Use Top-20 CTF sites for fast signal; save Sherlock/Holehe CLI for deeper sweeps.",
-    dorks: "Fill Target inputs on the left rail to populate Google, GitHub, GEOINT, and CTI links. Crop distinct signs before running Yandex or Google Lens.",
-    decoder: "Paste suspicious strings, JWTs, hashes, or 18-digit Snowflake IDs. Any transform matching your Flag pattern highlights automatically."
+    dorks: "Fill Target inputs above to populate Google, GitHub, GEOINT, and CTI links. Changes sync with Domain & Identity tabs. Crop distinct signs before running Yandex or Google Lens.",
+    decoder: "Chain transforms (Reverse, ROT13, Base64, Replace) with Undo/Redo and per-session history, or run Decode and inspect for hashes, JWTs, Snowflake IDs, and Unicode stego.",
+    formatter: "Assemble and validate flags before submission. Wrap with your session prefix, normalize spaces or case, substitute characters, and catch stray braces."
   };
 
   const SAMPLE_JWT =
@@ -15,12 +16,22 @@
   const SAMPLE_BCBP = "M1CHEN/MICHAEL    EONKMIF LAXPVGAA 0183 160F003D 0120";
 
   const PREFIX_PRESETS = {
+    CTF: "CTF\\{[^{}\\s]+\\}",
+    OSINT: "OSINT\\{[^{}\\s]+\\}",
+    picoCTF: "picoCTF\\{[^{}\\s]+\\}",
+    HTB: "HTB\\{[^{}\\s]+\\}",
+    flag: "flag\\{[^{}\\s]+\\}"
+  };
+
+  const LEGACY_PREFIX_PRESETS = {
     CTF: "CTF\\{[^}\\s]+\\}",
     OSINT: "OSINT\\{[^}\\s]+\\}",
     picoCTF: "picoCTF\\{[^}\\s]+\\}",
     HTB: "HTB\\{[^}\\s]+\\}",
     flag: "flag\\{[^}\\s]+\\}"
   };
+
+  const DEFAULT_FLAG_PATTERN = "CTF\\{[^{}\\s]+\\}";
 
   const state = {
     sessions: [],
@@ -32,7 +43,12 @@
     saveTimer: null,
     jobPollers: {},
     tools: {},
-    inspector: null
+    inspector: null,
+    decoderStack: {
+      entries: [{ text: "", label: "Original" }],
+      index: 0,
+      caesarShift: 0
+    }
   };
 
   const $ = (id) => document.getElementById(id);
@@ -120,6 +136,7 @@
       state.tools = t;
       const parts = [
         `ExifTool:${t.exiftool ? "ok" : "py"}`,
+        `FFmpeg:${t.ffmpeg ? "ok" : "off"}`,
         `ZXing:${t.zxing ? "ok" : "off"}`,
         `Sherlock:${t.sherlock ? "ok" : "off"}`,
         `Holehe:${t.holehe ? "ok" : "off"}`,
@@ -167,9 +184,12 @@
     if (!s) return;
     state.timerRunning = s.status !== "solved";
 
+    s.results = s.results || {};
+    s.targets = s.targets || {};
+
     $("case-title").value = s.title || "";
     $("case-difficulty").value = s.difficulty || "easy";
-    $("case-flag-pattern").value = s.flag_pattern || "CTF\\{[^}\\s]+\\}";
+    $("case-flag-pattern").value = s.flag_pattern || DEFAULT_FLAG_PATTERN;
     syncPrefixPresetFromPattern();
     $("case-flag-value").value = s.flag_value || "";
     $("case-notes").value = s.notes || "";
@@ -184,6 +204,8 @@
     $("domain-input").value = tgt.domain || "";
     $("identity-user-input").value = tgt.username || "";
     $("identity-email-input").value = tgt.email || "";
+
+    resetDecoderStack(s.results?.decoder?.input || "");
 
     const solvedBtn = $("btn-mark-solved");
     solvedBtn.textContent = s.status === "solved" ? "Solved (Reopen)" : "Mark solved";
@@ -209,9 +231,17 @@
 
   function syncPrefixPresetFromPattern() {
     const pat = $("case-flag-pattern").value;
-    const matchKey = Object.keys(PREFIX_PRESETS).find((k) => PREFIX_PRESETS[k] === pat);
+    const matchKey =
+      Object.keys(PREFIX_PRESETS).find((k) => PREFIX_PRESETS[k] === pat) ||
+      Object.keys(LEGACY_PREFIX_PRESETS).find((k) => LEGACY_PREFIX_PRESETS[k] === pat);
+    if (matchKey && LEGACY_PREFIX_PRESETS[matchKey] === pat) {
+      $("case-flag-pattern").value = PREFIX_PRESETS[matchKey];
+      const s = activeSession();
+      if (s) s.flag_pattern = PREFIX_PRESETS[matchKey];
+    }
     $("case-prefix-preset").value = matchKey || "custom";
-    const prefix = detectSessionPrefix(pat) || "CTF";
+    $("case-flag-pattern").hidden = Boolean(matchKey);
+    const prefix = detectSessionPrefix($("case-flag-pattern").value) || "CTF";
     $("case-flag-value").placeholder = `${prefix}{...}`;
   }
 
@@ -270,29 +300,31 @@
     if (!s) return;
     const val = $("case-flag-value").value;
     const el = $("flag-check-status");
-    el.className = "flag-check-text";
+    el.className = "flag-status-dot";
+
+    const setStatus = (cls, msg) => {
+      if (cls) el.classList.add(cls);
+      el.title = msg;
+      el.setAttribute("aria-label", msg);
+    };
 
     if (!val) {
-      el.textContent = "Unchecked";
+      setStatus("", "Unchecked");
       return;
     }
     if (val !== val.trim()) {
-      el.textContent = "Trim spaces";
-      el.classList.add("warn");
+      setStatus("warn", "Trim leading or trailing spaces");
       return;
     }
     try {
-      const re = new RegExp(`^${s.flag_pattern || "CTF\\{[^}\\s]+\\}"}$`);
+      const re = new RegExp(`^${s.flag_pattern || DEFAULT_FLAG_PATTERN}$`);
       if (re.test(val)) {
-        el.textContent = "Format ok";
-        el.classList.add("valid");
+        setStatus("valid", "Format ok");
       } else {
-        el.textContent = "Check format";
-        el.classList.add("warn");
+        setStatus("warn", "Check flag format");
       }
     } catch {
-      el.textContent = "Bad regex";
-      el.classList.add("warn");
+      setStatus("warn", "Invalid regex pattern");
     }
   }
 
@@ -361,7 +393,7 @@
       $("case-flag-value").value = v;
       validateFlagInput();
     } else if (type === "base64" || type === "hash" || type === "note") {
-      $("decoder-input").value = v;
+      setDecoderInputAndReset(v);
       switchTab("decoder");
     } else if (type === "url") {
       try {
@@ -536,6 +568,7 @@
     renderFileResults(s.results?.file);
     renderDomainResults(s.results?.domain);
     renderIdentityResults(s.results?.identity, s.results?.github);
+    renderDecoderHistory();
     renderDecoderResults(s.results?.decoder);
   }
 
@@ -548,7 +581,7 @@
     const form = new FormData();
     form.append("file", state.selectedFile);
     form.append("session_id", s.id);
-    form.append("flag_pattern", s.flag_pattern || "CTF\\{[^}\\s]+\\}");
+    form.append("flag_pattern", s.flag_pattern || DEFAULT_FLAG_PATTERN);
     try {
       const data = await api("/api/triage/file", { method: "POST", body: form });
       applyFileResult(s, data);
@@ -568,7 +601,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           session_id: s.id,
-          flag_pattern: s.flag_pattern || "CTF\\{[^}\\s]+\\}"
+          flag_pattern: s.flag_pattern || DEFAULT_FLAG_PATTERN
         })
       });
       $("dropzone-label").textContent = `${data.filename} (${data.size_bytes} bytes — local demo)`;
@@ -604,8 +637,32 @@
     }
 
     const parts = [renderIocChips(data.iocs)];
+    const videoFrames = data.video_frames || [];
+    const inspectorUrl = data.is_image && data.file_url ? data.file_url : videoFrames[0]?.url || null;
+    const inspectorName = data.is_image ? (data.filename || "artifact.png") : (videoFrames[0]?.filename || "frame_001.jpg");
 
-    if (data.is_image && data.file_url) {
+    if (videoFrames.length > 0) {
+      parts.push(`<div class="evidence-section">
+        <div class="evidence-header">
+          <span>Video keyframes</span>
+          <span class="evidence-meta">${videoFrames.length} frames · Click a frame to inspect or crop</span>
+        </div>
+        <div class="evidence-body">
+          <div class="frame-grid">
+            ${videoFrames
+              .map(
+                (fr, idx) => `<button type="button" class="frame-thumb-btn ${idx === 0 ? "active" : ""}" data-frame-url="${escapeHtml(fr.url)}" data-frame-name="${escapeHtml(fr.filename)}">
+                  <img class="frame-thumb-img" src="${escapeHtml(fr.url)}" alt="${escapeHtml(fr.filename)}">
+                  <span class="frame-thumb-cap">${escapeHtml(fr.filename)}</span>
+                </button>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>`);
+    }
+
+    if (inspectorUrl) {
       parts.push(`<div class="evidence-section" id="visual-inspector-card">
         <div class="evidence-header">
           <span>Visual inspector</span>
@@ -756,8 +813,8 @@
     }
 
     pane.innerHTML = parts.join("");
-    if (data.is_image && data.file_url) {
-      initVisualInspector(data.file_url, data.filename || "artifact.png");
+    if (inspectorUrl) {
+      initVisualInspector(inspectorUrl, inspectorName);
     }
   }
 
@@ -910,7 +967,7 @@
         const form = new FormData();
         form.append("file", blob, cropName);
         form.append("session_id", s.id);
-        form.append("flag_pattern", s.flag_pattern || "CTF\\{[^}\\s]+\\}");
+        form.append("flag_pattern", s.flag_pattern || DEFAULT_FLAG_PATTERN);
         $("results-file").innerHTML = skeletonHtml(`Re-scanning ${cropName}`);
         try {
           const resData = await api("/api/triage/file", { method: "POST", body: form });
@@ -939,7 +996,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           target,
-          flag_pattern: s.flag_pattern || "CTF\\{[^}\\s]+\\}",
+          flag_pattern: s.flag_pattern || DEFAULT_FLAG_PATTERN,
           fetch_http: $("domain-fetch-http").checked,
           session_id: s.id
         })
@@ -975,8 +1032,11 @@
 
     if (!data.is_ip) {
       const dnsRows = Object.entries(data.dns || {}).map(([rt, vals]) => [rt, vals.join("\n")]);
+      const parkBadge = data.parking_provider
+        ? ` · <span class="badge-warn">Parked: ${escapeHtml(data.parking_provider)}</span>`
+        : "";
       parts.push(`<div class="evidence-section">
-        <div class="evidence-header"><span>DNS records</span><span class="evidence-meta">${escapeHtml(data.target)}</span></div>
+        <div class="evidence-header"><span>DNS records</span><span class="evidence-meta">${escapeHtml(data.target)}${parkBadge}</span></div>
         <div class="evidence-body">${renderKvTable(dnsRows)}</div>
       </div>`);
 
@@ -1007,6 +1067,7 @@
     parts.push(`<div class="evidence-section">
       <div class="evidence-header"><span>RDAP registration</span></div>
       <div class="evidence-body">${rdap.error ? `<div class="muted-label">${escapeHtml(rdap.error)}</div>` : renderKvTable([
+        ["Parking detected", data.parking_provider],
         ["Name", rdap.name],
         ["Status", (rdap.status || []).join(", ")],
         ["Nameservers", (rdap.nameservers || []).join(", ")],
@@ -1050,7 +1111,7 @@
       const data = await api("/api/triage/github", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target, flag_pattern: s.flag_pattern || "CTF\\{[^}\\s]+\\}", session_id: s.id })
+        body: JSON.stringify({ target, flag_pattern: s.flag_pattern || DEFAULT_FLAG_PATTERN, session_id: s.id })
       });
       s.results.github = data;
       renderIdentityResults(s.results.identity, data);
@@ -1224,6 +1285,10 @@
         title: "Search and Google Dorks",
         links: [
           ["Google exact keyword", `"${kw}"`, `https://www.google.com/search?q=${q(`"${kw}"`)}`],
+          ["Email × keyword", `"${email}" "${kw}"`, `https://www.google.com/search?q=${q(`"${email}" "${kw}"`)}`],
+          ["Domain × keyword", `"${domain}" "${kw}"`, `https://www.google.com/search?q=${q(`"${domain}" "${kw}"`)}`],
+          ["Event gala / dinner", `"${kw}" gala OR dinner OR reception`, `https://www.google.com/search?q=${q(`"${kw}" gala OR dinner OR conference OR reception`)}`],
+          ["Google News search", kw, `https://www.google.com/search?q=${q(`"${kw}"`)}&tbm=nws`],
           ["Google GitHub dork", `site:github.com "${kw}"`, `https://www.google.com/search?q=${q(`site:github.com "${kw}"`)}`],
           ["Google Pastebin dork", `site:pastebin.com "${kw}"`, `https://www.google.com/search?q=${q(`site:pastebin.com "${kw}"`)}`],
           ["Google PDF / doc dork", `site:${domain} filetype:pdf`, `https://www.google.com/search?q=${q(`site:${domain} filetype:pdf`)}`],
@@ -1239,6 +1304,7 @@
           ["Google Lens / Images", "Crop signs before upload", "https://images.google.com/"],
           ["TinEye", "Exact image matches", "https://tineye.com/"],
           ["Bing Visual Search", "Alternate reverse index", "https://www.bing.com/visualsearch"],
+          ["Uniform / vehicle lookup", `${kw} uniform/ambulance`, `https://www.google.com/search?tbm=isch&q=${q(`"${kw}" police uniform OR ambulance`)}`],
           ["Google Maps / Street View", coords || kw, coords ? `https://www.google.com/maps?q=${q(coords)}` : `https://www.google.com/maps/search/${q(kw)}`],
           ["Overpass Turbo", "OSM spatial query", coords ? `https://overpass-turbo.eu/?C=${q(coords.replace(/\s+/g, "").replace(",", ";") + ";16")}` : "https://overpass-turbo.eu/"],
           ["SunCalc", "Shadow angle / time", coords ? `https://www.suncalc.org/#/${coords.replace(/\s+/g, "")},16` : "https://www.suncalc.org/"]
@@ -1284,17 +1350,415 @@
       .join("");
   }
 
+  function updateDateNormalizer() {
+    const raw = ($("date-norm-input")?.value || "").trim();
+    const out = $("date-norm-chips");
+    if (!out) return;
+    if (!raw) {
+      out.innerHTML = `<span class="muted-label">Enter a date to generate ISO, WHOIS, and flag chips</span>`;
+      return;
+    }
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) {
+      out.innerHTML = `<span class="muted-label">Could not parse date</span>`;
+      return;
+    }
+    const yyyy = parsed.getFullYear();
+    const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+    const dd = String(parsed.getDate()).padStart(2, "0");
+    const monthsShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const monthsFull = [
+      "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
+      "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"
+    ];
+    const iso = `${yyyy}-${mm}-${dd}`;
+    const whois = `${dd}-${monthsShort[parsed.getMonth()]}-${yyyy}`;
+    const flagDate = `${dd}_${monthsFull[parsed.getMonth()]}_${yyyy}`;
+    out.innerHTML = [
+      ["ISO", iso],
+      ["WHOIS", whois],
+      ["Flag", flagDate]
+    ]
+      .map(
+        ([k, v]) => `<button type="button" class="ioc-token" data-date-chip="${escapeHtml(v)}" title="Click to copy and set Keyword">
+          <span class="ioc-kind">${k}</span><span>${escapeHtml(v)}</span>
+        </button>`
+      )
+      .join("");
+  }
+
   /* ---------------- Module: Decoder ---------------- */
+  const MORSE_MAP = {
+    ".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F",
+    "--.": "G", "....": "H", "..": "I", ".---": "J", "-.-": "K", ".-..": "L",
+    "--": "M", "-.": "N", "---": "O", ".--.": "P", "--.-": "Q", ".-.": "R",
+    "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
+    "-.--": "Y", "--..": "Z",
+    "-----": "0", ".----": "1", "..---": "2", "...--": "3", "....-": "4",
+    ".....": "5", "-....": "6", "--...": "7", "---..": "8", "----.": "9",
+    ".-.-.-": ".", "--..--": ",", "..--..": "?", ".----.": "'", "-.-.--": "!",
+    "-..-.": "/", "-.--.": "(", "-.--.-": ")", ".-...": "&", "---...": ":",
+    "-.-.-.": ";", "-...-": "=", ".-.-.": "+", "-....-": "-", "..--.-": "_",
+    ".-..-.": '"', ".--.-.": "@"
+  };
+
+  function shiftCaesar(text, delta) {
+    const k = ((delta % 26) + 26) % 26;
+    return text.replace(/[A-Za-z]/g, (ch) => {
+      const base = ch <= "Z" ? 65 : 97;
+      return String.fromCharCode(((ch.charCodeAt(0) - base + k) % 26) + base);
+    });
+  }
+
+  function applyAtbash(text) {
+    return text.replace(/[A-Za-z]/g, (ch) => {
+      const base = ch <= "Z" ? 65 : 97;
+      return String.fromCharCode(base + (25 - (ch.charCodeAt(0) - base)));
+    });
+  }
+
+  function transformTextClient(op, text) {
+    if (op === "reverse") return { text: [...text].reverse().join(""), label: "Reverse" };
+    if (op === "rot13") return { text: shiftCaesar(text, 13), label: "ROT13" };
+    if (op === "atbash") return { text: applyAtbash(text), label: "Atbash" };
+    if (op === "caesar-plus") return { text: shiftCaesar(text, 1), label: "Caesar +1", shiftDelta: 1 };
+    if (op === "caesar-minus") return { text: shiftCaesar(text, -1), label: "Caesar -1", shiftDelta: -1 };
+    if (op === "upper") return { text: text.toUpperCase(), label: "UPPER" };
+    if (op === "lower") return { text: text.toLowerCase(), label: "lower" };
+
+    if (op === "b64-dec") {
+      let clean = text.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+      if (!clean || !/^[A-Za-z0-9+/=]+$/.test(clean)) throw new Error("Invalid Base64 characters");
+      while (clean.length % 4 !== 0) clean += "=";
+      let bin;
+      try {
+        bin = atob(clean);
+      } catch {
+        throw new Error("Invalid Base64 string");
+      }
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      return { text: new TextDecoder("utf-8", { fatal: false }).decode(bytes), label: "Base64 Dec" };
+    }
+
+    if (op === "b64-enc") {
+      const bytes = new TextEncoder().encode(text);
+      let bin = "";
+      bytes.forEach((b) => { bin += String.fromCharCode(b); });
+      return { text: btoa(bin), label: "Base64 Enc" };
+    }
+
+    if (op === "b32-dec") {
+      const clean = text.replace(/[\s=]+/g, "").toUpperCase();
+      if (!clean || !/^[A-Z2-7]+$/.test(clean)) throw new Error("Invalid Base32 characters");
+      const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+      let bits = 0;
+      let val = 0;
+      const out = [];
+      for (const ch of clean) {
+        val = (val << 5) | alpha.indexOf(ch);
+        bits += 5;
+        if (bits >= 8) {
+          out.push((val >>> (bits - 8)) & 0xff);
+          bits -= 8;
+        }
+      }
+      return { text: new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(out)), label: "Base32 Dec" };
+    }
+
+    if (op === "hex-dec") {
+      const clean = text.replace(/0x/gi, "").replace(/[\s:-]+/g, "");
+      if (!clean || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
+        throw new Error("Invalid Hex (need even hex digits)");
+      }
+      const bytes = new Uint8Array(clean.length / 2);
+      for (let i = 0; i < clean.length; i += 2) {
+        bytes[i / 2] = parseInt(clean.slice(i, i + 2), 16);
+      }
+      return { text: new TextDecoder("utf-8", { fatal: false }).decode(bytes), label: "Hex Dec" };
+    }
+
+    if (op === "hex-enc") {
+      const bytes = new TextEncoder().encode(text);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return { text: hex, label: "Hex Enc" };
+    }
+
+    if (op === "url-dec") {
+      try {
+        return { text: decodeURIComponent(text.replace(/\+/g, " ")), label: "URL Dec" };
+      } catch {
+        throw new Error("Invalid URL encoding");
+      }
+    }
+
+    if (op === "bin-dec") {
+      const trimmed = text.trim();
+      let tokens = trimmed.split(/[\s,]+/).filter(Boolean);
+      if (tokens.length === 1 && /^[01]+$/.test(tokens[0]) && tokens[0].length > 8 && tokens[0].length % 8 === 0) {
+        tokens = tokens[0].match(/.{8}/g) || [];
+      }
+      if (!tokens.length || !tokens.every((t) => /^[01]{1,8}$/.test(t))) {
+        throw new Error("Invalid binary (expect 8-bit groups)");
+      }
+      const bytes = new Uint8Array(tokens.map((t) => parseInt(t, 2)));
+      return { text: new TextDecoder("utf-8", { fatal: false }).decode(bytes), label: "Binary Dec" };
+    }
+
+    if (op === "dec-ascii") {
+      const tokens = text.trim().split(/[\s,]+/).filter(Boolean);
+      if (!tokens.length || !tokens.every((t) => /^\d{1,3}$/.test(t) && Number(t) <= 255)) {
+        throw new Error("Invalid decimal ASCII (expect 0-255 values)");
+      }
+      const bytes = new Uint8Array(tokens.map((t) => Number(t)));
+      return { text: new TextDecoder("utf-8", { fatal: false }).decode(bytes), label: "Decimal Dec" };
+    }
+
+    if (op === "morse-dec") {
+      const words = text.trim().split(/\s*[/|]\s*|\s{2,}/);
+      let matched = 0;
+      const decodedWords = words.map((w) =>
+        w
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((sym) => {
+            if (MORSE_MAP[sym]) {
+              matched += 1;
+              return MORSE_MAP[sym];
+            }
+            return sym;
+          })
+          .join("")
+      );
+      if (matched === 0) throw new Error("No Morse tokens matched");
+      return { text: decodedWords.join(" "), label: "Morse Dec" };
+    }
+
+    throw new Error("Unsupported transform");
+  }
+
+  function setDecoderFeedback(msg, isWarn = false) {
+    const el = $("dec-op-feedback");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.classList.toggle("warn", Boolean(isWarn));
+  }
+
+  function updateDecoderToolbarUI() {
+    const st = state.decoderStack;
+    const trailEl = $("dec-step-trail");
+    const undoBtn = $("btn-dec-undo");
+    const redoBtn = $("btn-dec-redo");
+    const resetBtn = $("btn-dec-reset");
+    const caesarEl = $("dec-caesar-badge");
+
+    if (trailEl) {
+      const activeLabels = st.entries.slice(0, st.index + 1).map((e) => e.label);
+      const shown = activeLabels.length > 4 ? ["…", ...activeLabels.slice(-4)] : activeLabels;
+      trailEl.textContent = shown.join(" → ");
+    }
+    if (undoBtn) undoBtn.disabled = st.index <= 0;
+    if (redoBtn) redoBtn.disabled = st.index >= st.entries.length - 1;
+    if (resetBtn) resetBtn.disabled = st.entries.length <= 1 && st.index === 0;
+    if (caesarEl) {
+      const norm = ((st.caesarShift % 26) + 26) % 26;
+      caesarEl.textContent = `Shift ${norm}`;
+    }
+  }
+
+  function resetDecoderStack(text = "") {
+    state.decoderStack = {
+      entries: [{ text, label: "Original" }],
+      index: 0,
+      caesarShift: 0
+    };
+    const inputEl = $("decoder-input");
+    if (inputEl) inputEl.value = text;
+    setDecoderFeedback("");
+    updateDecoderToolbarUI();
+  }
+
+  function setDecoderInputAndReset(text) {
+    resetDecoderStack(text || "");
+  }
+
+  function syncDecoderStackFromInput() {
+    const st = state.decoderStack;
+    const currentText = $("decoder-input")?.value || "";
+    const activeEntry = st.entries[st.index];
+    if (activeEntry && currentText === activeEntry.text) return;
+    if (st.entries.length === 1 && !st.entries[0].text) {
+      st.entries[0] = { text: currentText, label: "Original" };
+    } else {
+      st.entries = st.entries.slice(0, st.index + 1);
+      st.entries.push({ text: currentText, label: "Edit" });
+      st.index = st.entries.length - 1;
+    }
+    updateDecoderToolbarUI();
+  }
+
+  function pushDecoderStep(nextText, label, shiftDelta = 0) {
+    const st = state.decoderStack;
+    st.entries = st.entries.slice(0, st.index + 1);
+    st.entries.push({ text: nextText, label });
+    st.index = st.entries.length - 1;
+    if (shiftDelta) st.caesarShift += shiftDelta;
+    $("decoder-input").value = nextText;
+    setDecoderFeedback("");
+    updateDecoderToolbarUI();
+  }
+
+  function applyDecoderTransform(op) {
+    syncDecoderStackFromInput();
+    const text = $("decoder-input").value;
+    if (!text) {
+      setDecoderFeedback("Enter text first", true);
+      return;
+    }
+    try {
+      const res = transformTextClient(op, text);
+      pushDecoderStep(res.text, res.label, res.shiftDelta || 0);
+    } catch (err) {
+      setDecoderFeedback(err.message, true);
+    }
+  }
+
+  function stepDecoderHistory(delta) {
+    const st = state.decoderStack;
+    const nextIdx = st.index + delta;
+    if (nextIdx < 0 || nextIdx >= st.entries.length) return;
+    st.index = nextIdx;
+    $("decoder-input").value = st.entries[nextIdx].text;
+    setDecoderFeedback("");
+    updateDecoderToolbarUI();
+  }
+
+  function resetDecoderToOriginal() {
+    const st = state.decoderStack;
+    if (!st.entries.length) return;
+    const origText = st.entries[0].text;
+    resetDecoderStack(origText);
+  }
+
+  function applyDecoderReplace() {
+    syncDecoderStackFromInput();
+    const text = $("decoder-input").value;
+    const find = $("dec-find").value;
+    const rep = $("dec-replace").value;
+    const matchCase = $("dec-replace-case").checked;
+    if (!text) {
+      setDecoderFeedback("Enter text first", true);
+      return;
+    }
+    if (!find) {
+      setDecoderFeedback("Enter text to find", true);
+      return;
+    }
+    const esc = find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(esc, matchCase ? "g" : "gi");
+    const next = text.replace(re, () => rep);
+    if (next === text) {
+      setDecoderFeedback(`"${find}" not found`, true);
+      return;
+    }
+    pushDecoderStep(next, `Replace "${find.slice(0, 12)}"`);
+  }
+
+  function applyDecoderSwap() {
+    syncDecoderStackFromInput();
+    const text = $("decoder-input").value;
+    const a = $("dec-find").value;
+    const b = $("dec-replace").value;
+    const matchCase = $("dec-replace-case").checked;
+    if (!text || !a || !b) {
+      setDecoderFeedback("Enter text and both Find and Replace values to swap", true);
+      return;
+    }
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(${esc(a)}|${esc(b)})`, matchCase ? "g" : "gi");
+    const aLow = a.toLowerCase();
+    const next = text.replace(re, (m) => {
+      const isA = matchCase ? m === a : m.toLowerCase() === aLow;
+      return isA ? b : a;
+    });
+    if (next === text) {
+      setDecoderFeedback("Neither term found", true);
+      return;
+    }
+    pushDecoderStep(next, `Swap ${a.slice(0, 8)}↔${b.slice(0, 8)}`);
+  }
+
+  function recordDecoderHistory(text, note = "") {
+    const s = activeSession();
+    const clean = (text || "").trim();
+    if (!s || !clean) return;
+    s.results = s.results || {};
+    const list = Array.isArray(s.results.decoder_history) ? s.results.decoder_history : [];
+    const filtered = list.filter((item) => item.text !== clean);
+    filtered.unshift({
+      id: Math.random().toString(36).slice(2, 9),
+      text: clean,
+      note: note || "",
+      ts: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    });
+    s.results.decoder_history = filtered.slice(0, 25);
+    renderDecoderHistory();
+    scheduleSave();
+  }
+
+  function renderDecoderHistory() {
+    const pane = $("decoder-history-pane");
+    const s = activeSession();
+    if (!pane) return;
+    const list = s?.results?.decoder_history || [];
+    if (list.length === 0) {
+      pane.innerHTML = "";
+      return;
+    }
+    pane.innerHTML = `<div class="evidence-section">
+      <div class="evidence-header">
+        <span>Decoder history</span>
+        <div class="inline-actions">
+          <span class="evidence-meta">${list.length} saved</span>
+          <button type="button" class="btn-ghost btn-compact" data-dec-hist-clear="1">Clear history</button>
+        </div>
+      </div>
+      <div class="evidence-body">
+        <div class="decoder-history-list">
+          ${list
+            .map(
+              (item) => `<div class="decoder-history-item" data-hid="${escapeHtml(item.id)}">
+                <span class="decoder-history-text" title="${escapeHtml(item.text)}">${escapeHtml(item.text)}</span>
+                <span class="evidence-meta">${escapeHtml(item.note || item.ts || "")}</span>
+                <div class="inline-actions">
+                  <button type="button" class="btn-secondary btn-compact" data-dec-hist-load="${escapeHtml(item.id)}">Load</button>
+                  <button type="button" class="btn-ghost btn-compact" data-copy-text="${escapeHtml(item.text)}">Copy</button>
+                  <button type="button" class="btn-ghost btn-compact" data-send-fmt="${escapeHtml(item.text)}">Format</button>
+                  <button type="button" class="icon-btn" data-dec-hist-del="${escapeHtml(item.id)}" title="Remove from history" aria-label="Remove from history">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </div>`
+            )
+            .join("")}
+        </div>
+      </div>
+    </div>`;
+  }
+
   async function runDecoder() {
     const s = activeSession();
     const text = $("decoder-input").value;
     if (!s || !text.trim()) return;
+    syncDecoderStackFromInput();
+    recordDecoderHistory(text, "inspected");
     try {
       const data = await api("/api/decode", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, flag_pattern: s.flag_pattern || "CTF\\{[^}\\s]+\\}" })
+        body: JSON.stringify({ text, flag_pattern: s.flag_pattern || DEFAULT_FLAG_PATTERN })
       });
+      s.results = s.results || {};
       s.results.decoder = data;
       renderDecoderResults(data);
       scheduleSave();
@@ -1402,9 +1866,11 @@
     const outEl = $("fmt-output");
     const statusEl = $("fmt-check-status");
 
+    outEl.classList.remove("valid", "warn");
+    statusEl.classList.remove("valid", "warn");
+
     if (!val) {
       outEl.textContent = "";
-      outEl.classList.remove("valid");
       statusEl.textContent = "Ready";
       return "";
     }
@@ -1421,6 +1887,7 @@
     if ($("fmt-sub-dot").checked) val = val.replace(/\./g, "_DOT_");
     if ($("fmt-sub-slash").checked) val = val.replace(/\//g, "_");
     if ($("fmt-strip-punct").checked) val = val.replace(/[,;:!?'"()\[\]]/g, "");
+    if ($("fmt-strip-braces").checked) val = val.replace(/[{}]/g, "");
 
     const spaceMode = $("fmt-spaces").value;
     if (spaceMode === "underscore") val = val.replace(/\s+/g, "_");
@@ -1442,20 +1909,34 @@
       prefix = wrapMode;
     }
 
+    let innerBracesDetected = false;
     if (prefix) {
-      const strippedWrap = val.replace(/^[A-Za-z0-9_-]+\{(.*)\}$/, "$1");
-      val = `${prefix}{${strippedWrap}}`;
+      const outerMatch = /^[A-Za-z0-9_-]+\{([^{}]*)\}$/.exec(val);
+      const inner = outerMatch ? outerMatch[1] : val;
+      if (/[{}]/.test(inner)) {
+        innerBracesDetected = true;
+      }
+      val = `${prefix}{${inner}}`;
     }
 
     outEl.textContent = val;
-    outEl.classList.remove("valid");
+    if (innerBracesDetected) {
+      outEl.classList.add("warn");
+      statusEl.classList.add("warn");
+      statusEl.textContent = "Inner braces detected (decode or strip braces)";
+      return val;
+    }
+
     try {
-      const re = new RegExp(`^${s?.flag_pattern || "CTF\\{[^}\\s]+\\}"}$`);
+      const re = new RegExp(`^${s?.flag_pattern || DEFAULT_FLAG_PATTERN}$`);
       if (re.test(val)) {
         outEl.classList.add("valid");
+        statusEl.classList.add("valid");
         statusEl.textContent = "Matches session pattern";
       } else {
-        statusEl.textContent = "Preview";
+        outEl.classList.add("warn");
+        statusEl.classList.add("warn");
+        statusEl.textContent = "Does not match session pattern";
       }
     } catch {
       statusEl.textContent = "Preview";
@@ -1465,10 +1946,10 @@
 
   function openFormatterWith(text) {
     let clean = (text || "").trim();
-    const wrapped = /^[A-Za-z0-9_-]+\{(.*)\}$/.exec(clean);
+    const wrapped = /^[A-Za-z0-9_-]+\{([^{}]*)\}$/.exec(clean);
     if (wrapped) clean = wrapped[1];
     $("fmt-input").value = clean;
-    switchTab("decoder");
+    switchTab("formatter");
     updateFormatter();
     $("fmt-input").focus();
   }
@@ -1546,6 +2027,12 @@
     $("case-prefix-preset").addEventListener("change", (e) => {
       const s = activeSession();
       const key = e.target.value;
+      if (key === "custom") {
+        $("case-flag-pattern").hidden = false;
+        $("case-flag-pattern").focus();
+        return;
+      }
+      $("case-flag-pattern").hidden = true;
       if (PREFIX_PRESETS[key]) {
         $("case-flag-pattern").value = PREFIX_PRESETS[key];
         $("case-flag-value").placeholder = `${key}{...}`;
@@ -1675,8 +2162,38 @@
       }
       const decSample = e.target.closest("[data-sample-decode]");
       if (decSample) {
-        $("decoder-input").value = decSample.dataset.sampleDecode;
+        setDecoderInputAndReset(decSample.dataset.sampleDecode || "");
         runDecoder();
+        return;
+      }
+      const histLoadBtn = e.target.closest("[data-dec-hist-load]");
+      if (histLoadBtn) {
+        const s = activeSession();
+        const item = (s?.results?.decoder_history || []).find((x) => x.id === histLoadBtn.dataset.decHistLoad);
+        if (item) {
+          setDecoderInputAndReset(item.text);
+          $("decoder-input").focus();
+        }
+        return;
+      }
+      const histDelBtn = e.target.closest("[data-dec-hist-del]");
+      if (histDelBtn) {
+        const s = activeSession();
+        if (s?.results?.decoder_history) {
+          s.results.decoder_history = s.results.decoder_history.filter((x) => x.id !== histDelBtn.dataset.decHistDel);
+          renderDecoderHistory();
+          scheduleSave();
+        }
+        return;
+      }
+      const histClearBtn = e.target.closest("[data-dec-hist-clear]");
+      if (histClearBtn) {
+        const s = activeSession();
+        if (s?.results) {
+          s.results.decoder_history = [];
+          renderDecoderHistory();
+          scheduleSave();
+        }
         return;
       }
       const copyBtn = e.target.closest("[data-copy-text]");
@@ -1690,9 +2207,29 @@
       }
       const sendDecBtn = e.target.closest("[data-send-decoder]");
       if (sendDecBtn) {
-        $("decoder-input").value = sendDecBtn.dataset.sendDecoder || "";
+        setDecoderInputAndReset(sendDecBtn.dataset.sendDecoder || "");
         switchTab("decoder");
         runDecoder();
+        return;
+      }
+      const frameBtn = e.target.closest("[data-frame-url]");
+      if (frameBtn) {
+        document.querySelectorAll(".frame-thumb-btn").forEach((b) => b.classList.remove("active"));
+        frameBtn.classList.add("active");
+        initVisualInspector(frameBtn.dataset.frameUrl, frameBtn.dataset.frameName || "frame.jpg");
+        return;
+      }
+      const dateChip = e.target.closest("[data-date-chip]");
+      if (dateChip) {
+        const val = dateChip.dataset.dateChip || "";
+        navigator.clipboard?.writeText(val).catch(() => {});
+        const s = activeSession();
+        if (s) {
+          s.targets.keyword = val;
+          $("target-keyword").value = val;
+          renderDorks();
+          scheduleSave();
+        }
         return;
       }
       const sendFmtBtn = e.target.closest("[data-send-fmt]");
@@ -1752,23 +2289,70 @@
     $("btn-run-sherlock").addEventListener("click", () => runCliJob("sherlock"));
     $("btn-run-holehe").addEventListener("click", () => runCliJob("holehe"));
 
-    // Decoder & Flag Formatter
+    $("date-norm-input")?.addEventListener("input", updateDateNormalizer);
+    updateDateNormalizer();
+
+    // Decoder Workbench & Flag Formatter
+    document.querySelectorAll("[data-dec-op]").forEach((btn) => {
+      btn.addEventListener("click", () => applyDecoderTransform(btn.dataset.decOp));
+    });
+    $("btn-dec-undo").addEventListener("click", () => stepDecoderHistory(-1));
+    $("btn-dec-redo").addEventListener("click", () => stepDecoderHistory(1));
+    $("btn-dec-reset").addEventListener("click", resetDecoderToOriginal);
+    $("btn-dec-replace").addEventListener("click", applyDecoderReplace);
+    $("btn-dec-swap").addEventListener("click", applyDecoderSwap);
+
     $("btn-run-decode").addEventListener("click", runDecoder);
+    $("btn-dec-save-hist").addEventListener("click", () => {
+      const val = $("decoder-input").value;
+      if (!val.trim()) {
+        setDecoderFeedback("Nothing to save", true);
+        return;
+      }
+      recordDecoderHistory(val, $("dec-step-trail")?.textContent || "saved");
+      setDecoderFeedback("Saved to session history");
+    });
+    $("btn-dec-to-fmt").addEventListener("click", () => {
+      openFormatterWith($("decoder-input").value);
+    });
+    $("btn-dec-pin").addEventListener("click", () => {
+      const val = $("decoder-input").value.trim();
+      if (!val) return;
+      if (pinLead("note", val)) setDecoderFeedback("Pinned to leads");
+      else setDecoderFeedback("Already pinned");
+    });
     $("btn-copy-decode-in").addEventListener("click", async () => {
       const val = $("decoder-input").value;
       if (!val) return;
       await navigator.clipboard.writeText(val);
       $("btn-copy-decode-in").textContent = "Copied";
-      setTimeout(() => ($("btn-copy-decode-in").textContent = "Copy input"), 1100);
+      setTimeout(() => ($("btn-copy-decode-in").textContent = "Copy"), 1100);
+    });
+    $("decoder-input").addEventListener("input", () => {
+      setDecoderFeedback("");
     });
     $("decoder-input").addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
         runDecoder();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && state.decoderStack.index > 0) {
+        e.preventDefault();
+        stepDecoderHistory(-1);
+        return;
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z")) &&
+        state.decoderStack.index < state.decoderStack.entries.length - 1
+      ) {
+        e.preventDefault();
+        stepDecoderHistory(1);
       }
     });
     $("btn-clear-decode").addEventListener("click", () => {
-      $("decoder-input").value = "";
+      resetDecoderStack("");
       renderDecoderResults(null);
     });
 
@@ -1786,6 +2370,7 @@
       "fmt-sub-dot",
       "fmt-sub-slash",
       "fmt-strip-punct",
+      "fmt-strip-braces",
       "fmt-trim"
     ].forEach((id) => $(id).addEventListener("change", updateFormatter));
 
@@ -1802,10 +2387,17 @@
       $("btn-fmt-copy-in").textContent = "Copied";
       setTimeout(() => ($("btn-fmt-copy-in").textContent = "Copy input"), 1100);
     });
+    $("btn-fmt-to-decoder").addEventListener("click", () => {
+      const val = $("fmt-input").value || "";
+      setDecoderInputAndReset(val);
+      switchTab("decoder");
+      $("decoder-input").focus();
+    });
     $("btn-fmt-clear").addEventListener("click", () => {
       $("fmt-input").value = "";
       $("fmt-find").value = "";
       $("fmt-replace").value = "";
+      $("fmt-strip-braces").checked = false;
       updateFormatter();
     });
     $("btn-fmt-copy-out").addEventListener("click", async () => {

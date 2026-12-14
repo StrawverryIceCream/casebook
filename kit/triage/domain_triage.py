@@ -193,6 +193,31 @@ async def _fetch_passive_http(client: httpx.AsyncClient, target: str) -> dict[st
     return {"error": last_err if "last_err" in locals() else "Connection failed"}
 
 
+PARKING_PROVIDERS: list[tuple[str, str]] = [
+    ("sedoparking", "Sedo Parking"),
+    ("bodis.com", "Bodis Parking"),
+    ("parkingcrew", "ParkingCrew"),
+    ("afternic", "Afternic / GoDaddy Parking"),
+    ("dan.com", "Dan.com Parking"),
+    ("cashparking", "GoDaddy CashParking"),
+    ("domaincontrol", "GoDaddy Default/Parked"),
+    ("hugedomains", "HugeDomains"),
+    ("undeveloped", "Dan/Undeveloped"),
+    ("above.com", "Above.com Parking"),
+]
+
+
+def _detect_parking(dns_records: dict[str, Any], rdap_data: dict[str, Any]) -> str | None:
+    ns_list: list[str] = []
+    ns_list.extend(dns_records.get("NS") or [])
+    ns_list.extend(rdap_data.get("nameservers") or [])
+    joined = " ".join(str(n).lower() for n in ns_list)
+    for token, label in PARKING_PROVIDERS:
+        if token in joined:
+            return label
+    return None
+
+
 async def analyze_domain(
     raw_target: str,
     flag_pattern: str = r"CTF\{[^}\s]+\}",
@@ -245,6 +270,7 @@ async def analyze_domain(
         "crtsh": crt_res,
         "wayback": wb_res,
         "rdap": rdap_res,
+        "parking_provider": _detect_parking(dns_res, rdap_res),
         "ip_geo": ip_geo_res,
         "http": http_res,
         "iocs": iocs,

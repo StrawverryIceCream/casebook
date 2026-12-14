@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from kit.app import SESSIONS_DIR, app
+from kit.triage.domain_triage import _detect_parking
 
 
 def _make_test_jpeg() -> bytes:
@@ -59,6 +60,7 @@ def main() -> int:
     assert r_status.status_code == 200
     status_json = r_status.json()
     assert "python_fallbacks" in status_json
+    assert "ffmpeg" in status_json
     assert status_json["zxing"] is True
     print(f"[PASS] Tools status: {status_json}")
 
@@ -166,12 +168,14 @@ def main() -> int:
     assert bcbp["seat"] == "3D"
     print("[PASS] Decoder (Base64, Hex, ROT13, JWT, IATA BCBP)")
 
-    # 5. Domain triage verification (example.com)
+    # 5. Domain triage & parking detector verification
+    assert _detect_parking({"NS": ["NS1.SEDOPARKING.COM"]}, {}) == "Sedo Parking"
+    assert _detect_parking({"NS": ["ns1.example.com"]}, {}) is None
     r_dom = client.post("/api/triage/domain", json={"target": "example.com", "fetch_http": False})
     assert r_dom.status_code == 200, r_dom.text
     ddata = r_dom.json()
     assert "A" in ddata["dns"] or "NS" in ddata["dns"], f"Unexpected DNS output: {ddata['dns']}"
-    print(f"[PASS] Domain triage (example.com): DNS keys={list(ddata['dns'].keys())}")
+    print(f"[PASS] Domain triage (example.com) and parking detector: DNS keys={list(ddata['dns'].keys())}")
 
     print("\nALL VERIFICATION CHECKS PASSED.")
     return 0
